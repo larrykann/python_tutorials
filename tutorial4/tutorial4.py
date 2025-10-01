@@ -38,7 +38,8 @@ RECORD_DTYPE = np.dtype(
 # Our tick struct/format
 TICK_DTYPE = np.dtype(
     [
-        ("TimeStamp", "<i8"), # raw microseconds since 1899-12-30 (Sierra Chart epoch)
+        # raw microseconds since 1899-12-30 (Sierra Chart epoch)
+        ("TimeStamp", "<i8"),
         ("Price", "f8"),  # trade price
         ("Volume", "f8"),  # trade volume
         ("Bid", "f8"),  # bid at time of trade
@@ -48,7 +49,7 @@ TICK_DTYPE = np.dtype(
 
 OHLCV_DTYPE = np.dtype(
     [
-        ("TimeStamp", "<i8"),   # start of bar, raw micros since 1899-12-30 (SC_EPOCH)
+        ("TimeStamp", "<i8"),  # start of bar, raw micros since 1899-12-30 (SC_EPOCH)
         ("Open", "f8"),
         ("High", "f8"),
         ("Low", "f8"),
@@ -88,7 +89,7 @@ MONTH_CODES = {
 START_DATE = "2024-06-01"
 END_DATE = "2025-09-01"
 
-PATH_DIR =  r"C:\SierraChart\Data"
+PATH_DIR = r"C:\SierraChart\Data"
 
 # ----------------------
 # Find contracts in data range
@@ -100,6 +101,7 @@ They search for contracts given a symbols name and return them from the file pat
 Naming convention sticks with the standard CME convention:
     Symbol-MonthCode-Year(YY)
 """
+
 
 def discover_contracts(data_dir: str, root: str):
     """
@@ -122,14 +124,14 @@ def discover_contracts(data_dir: str, root: str):
     root = root.upper()
     seen = set()
     out = []
-    
+
     for fn in os.listdir(data_dir):
         name = fn.upper()
         if not name.startswith(root):
             continue
 
         # Extract 3-char contract code (e.g. 'M24')
-        code = name[len(root):len(root)+3]
+        code = name[len(root) : len(root) + 3]
         if len(code) != 3:
             continue
 
@@ -157,13 +159,17 @@ def discover_contracts(data_dir: str, root: str):
     for i in range(1, len(out)):
         key_item = out[i]
         j = i - 1
-        while j >= 0 and (out[j][0] > key_item[0] or (out[j][0] == key_item[0] and out[j][1] > key_item[1])):
+        while j >= 0 and (
+            out[j][0] > key_item[0]
+            or (out[j][0] == key_item[0] and out[j][1] > key_item[1])
+        ):
             out[j + 1] = out[j]
             j -= 1
         out[j + 1] = key_item
 
     return out
-    
+
+
 def contracts_in_range(data_dir: str, root: str, start: str, end: str):
     """
     Slice contracts for a given root symbol within a date range.
@@ -215,10 +221,10 @@ def contracts_in_range(data_dir: str, root: str, start: str, end: str):
     for i, (y, m, _) in enumerate(syms):
         if (y, m) <= (e_y, e_m):
             end_idx = i
-    
+
     if end_idx < len(syms) - 1:
         end_idx += 1
-    
+
     # Collect results
     out = []
     for i in range(start_idx, end_idx + 1):
@@ -227,11 +233,11 @@ def contracts_in_range(data_dir: str, root: str, start: str, end: str):
 
     return out
 
+
 # Testing contract lookup
-contracts = contracts_in_range(
-    PATH_DIR, "MES", START_DATE, END_DATE
-)
+contracts = contracts_in_range(PATH_DIR, "MES", START_DATE, END_DATE)
 print(contracts)
+
 
 def load_scid_ticks(path, start=None, end=None):
     """
@@ -252,7 +258,7 @@ def load_scid_ticks(path, start=None, end=None):
         return np.empty(0, dtype=TICK_DTYPE)
 
     # Memory-map the SCID records into a NumPy array.
-    # 
+    #
     # This uses np.memmap to efficiently treat the binary file as an array
     # without reading the entire file into RAM. It's the Python equivalent of
     # using mmap() or fread() with a struct in C/Zig.
@@ -277,6 +283,7 @@ def load_scid_ticks(path, start=None, end=None):
         out = out[out["TimeStamp"] < end_us]
 
     return out
+
 
 def load_scid_contracts(data_dir: str, contracts: list[str], start=None, end=None):
     """
@@ -310,13 +317,14 @@ def load_scid_contracts(data_dir: str, contracts: list[str], start=None, end=Non
 
         # Simple test output
         # if ticks.size > 0:
-            # print(f"{sym}: {ticks.size} ticks")
-            # print("  First:", ticks[0])
-            # print("  Last :", ticks[-1])
+        # print(f"{sym}: {ticks.size} ticks")
+        # print("  First:", ticks[0])
+        # print("  Last :", ticks[-1])
         # else:
-            # print(f"{sym}: no ticks loaded")
+        # print(f"{sym}: no ticks loaded")
 
     return results
+
 
 contracts = contracts_in_range(PATH_DIR, "MES", "2024-06-01", "2025-09-01")
 data = load_scid_contracts(PATH_DIR, contracts, start="2024-06-01", end="2025-09-01")
@@ -329,8 +337,10 @@ Now, we are going to take our contracts from the previous section and turn
 them into a continuous back-adjusted 1-minute chart.
 """
 
+
 def micros_to_dt64(us):
     return SC_EPOCH.astype("datetime64[us]") + (us.astype("<i8") * SC_MICROS)
+
 
 def resample_to_bars(ticks: np.ndarray, minutes: int = 1) -> np.ndarray:
     """
@@ -388,6 +398,7 @@ def resample_to_bars(ticks: np.ndarray, minutes: int = 1) -> np.ndarray:
 
     return np.array(bars, dtype=OHLCV_DTYPE)
 
+
 for sym, ticks in data.items():
     bars = resample_to_bars(ticks, minutes=1)
     print(f"{sym}: {bars.size} bars")
@@ -399,15 +410,23 @@ for sym, ticks in data.items():
 
 def aggregate_daily_volume(bars: np.ndarray) -> dict:
     """
-    Compute daily total volume from 1-minute bars.
+    Compute daily total volume from OHLCV bars.
+    Works for intraday bars (aggregates)
+    and daily bars (just reads volume).
 
     Args:
-        bars (np.ndarray): 1-minute OHLCV bars.
+        bars (np.ndarray): OHLCV bars with TimeStamp + Volume.
 
     Returns:
-        dict[np.datetime64, float]: Mapping from day -> total volume.
+        dict[np.datetime64, float]: Mapping day -> total volume.
     """
-    pass
+    daily_vols = {}
+    for row in bars:
+        day = micros_to_dt64(row["TimeStamp"]).astype("datetime64[D]")
+        if day not in daily_vols:
+            daily_vols[day] = 0.0
+        daily_vols[day] += row["Volume"]
+    return daily_vols
 
 
 def detect_rollovers(bars_by_contract: dict) -> list:
@@ -438,7 +457,9 @@ def compute_back_adjustments(rollovers: list, bars_by_contract: dict) -> dict:
     pass
 
 
-def build_continuous_chart(bars_by_contract: dict, rollovers: list, adjustments: dict) -> np.ndarray:
+def build_continuous_chart(
+    bars_by_contract: dict, rollovers: list, adjustments: dict
+) -> np.ndarray:
     """
     Build a continuous back-adjusted 1-minute chart.
 
@@ -451,6 +472,7 @@ def build_continuous_chart(bars_by_contract: dict, rollovers: list, adjustments:
         np.ndarray: Continuous 1m chart (back-adjusted).
     """
     pass
+
 
 # ----------------------
 # Save to CSV
