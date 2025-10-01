@@ -40,33 +40,37 @@ TICK_DTYPE = np.dtype(
     [
         # raw microseconds since 1899-12-30 (Sierra Chart epoch)
         ("TimeStamp", "<i8"),
-        ("Price", "f8"),  # trade price
-        ("Volume", "f8"),  # trade volume
-        ("Bid", "f8"),  # bid at time of trade
-        ("Ask", "f8"),  # ask at time of trade
+        ("Price", "<f8"),  # trade price
+        ("Volume", "<f8"),  # trade volume
+        ("Bid", "<f8"),  # bid at time of trade
+        ("Ask", "<f8"),  # ask at time of trade
     ]
 )
 
 OHLCV_DTYPE = np.dtype(
     [
         ("TimeStamp", "<i8"),  # start of bar, raw micros since 1899-12-30 (SC_EPOCH)
-        ("Open", "f8"),
-        ("High", "f8"),
-        ("Low", "f8"),
-        ("Close", "f8"),
-        ("Volume", "f8"),
+        ("Open", "<f8"),
+        ("High", "<f8"),
+        ("Low", "<f8"),
+        ("Close", "<f8"),
+        ("Volume", "<f8"),
     ]
 )
 
-DAILY_DTYPE = np.dtype([
-    ("Date", "<i4"),    # YYYYMMDD
-    ("Open", "f8"),
-    ("High", "f8"),
-    ("Low", "f8"),
-    ("Close", "f8"),
-    ("Volume", "f8"),
-    ("OpenInterest", "f8"),
-])
+DAILY_DTYPE = np.dtype(
+    [
+        ("Date", "<i8"),  # YYYYMMDD
+        ("Open", "<f8"),
+        ("High", "<f8"),
+        ("Low", "<f8"),
+        ("Close", "<f8"),
+        ("Volume", "<i8"),
+        ("OpenInterest", "<i8"),
+        ("BidVolume", "<i8"),
+        ("AskVolume", "<i8"),
+    ]
+)
 
 # === Time Constants ===
 
@@ -417,66 +421,86 @@ for sym, ticks in data.items():
         print("  Last :", micros_to_dt64(bars[-1]["TimeStamp"]), bars[-1])
     break  # just test first contract
 
-def load_daily_file(path: str, start=None, end=None) -> np.ndarray:
+def load_daily_data(path: str) -> np.ndarray:
     """
-    Load daily data file (QuantKit or Sierra .dly) into structured array.
+    Load entire daily data file into structured array.
 
     Args:
-        path (str): Path to daily file.
-        start (str, optional): Start date 'YYYY-MM-DD'.
-        end (str, optional): End date 'YYYY-MM-DD'.
+        path (str): Path to .dly file (CSV-like SierraChart daily file).
 
     Returns:
         np.ndarray: Daily records with dtype=DAILY_DTYPE
     """
-    filesize = os.path.getsize(path)
-    record_size = DAILY_DTYPE.itemsize
-    n_records = filesize // record_size
+    # Read raw text
+    with open(path, "r") as f:
+        lines = f.readlines()
 
-    if n_records == 0:
-        return np.empty(0, dtype=DAILY_DTYPE)
+    # Drop header (first line)
+    lines = lines[1:]
 
-    data = np.fromfile(path, dtype=DAILY_DTYPE, count=n_records)
+    out = np.empty(len(lines), dtype=DAILY_DTYPE)
 
-    # Apply optional filters
-    if start is not None:
-        start_int = int(start.replace("-", ""))  # YYYYMMDD
-        data = data[data["Date"] >= start_int]
-    if end is not None:
-        end_int = int(end.replace("-", ""))
-        data = data[data["Date"] <= end_int]
+    for i, line in enumerate(lines):
+        parts = line.strip().split(",")
 
-    return data
+        # Parse YYYY/MM/DD → YYYYMMDD integer
+        date_str = parts[0].strip()
+        year, month, day = date_str.split("/")
+        date_int = int(year + month + day)
 
-def get_daily_info(data_dir: str, contract: str, start=None, end=None) -> np.ndarray:
+        out[i]["Date"] = date_int
+        out[i]["Open"] = float(parts[1])
+        out[i]["High"] = float(parts[2])
+        out[i]["Low"] = float(parts[3])
+        out[i]["Close"] = float(parts[4])
+        out[i]["Volume"] = int(float(parts[5]))
+        out[i]["OpenInterest"] = int(float(parts[6]))
+
+        # Some Sierra files may not have bid/ask columns → guard it
+        if len(parts) > 7:
+            out[i]["BidVolume"] = int(float(parts[7]))
+            out[i]["AskVolume"] = int(float(parts[8]))
+        else:
+            out[i]["BidVolume"] = 0
+            out[i]["AskVolume"] = 0
+
+    return out
+
+
+def load_daily_contracts(data_dir: str, contracts: list[str]) -> dict[str, np.ndarray]:
     """
-    Get daily OHLCV+OI info for a specific contract.
+    Load full daily data for multiple contracts.
 
     Args:
-        data_dir (str): Directory containing daily files.
-        contract (str): Contract symbol (e.g. 'MESU24').
-        start (str, optional): Start date 'YYYY-MM-DD'.
-        end (str, optional): End date 'YYYY-MM-DD'.
+        data_dir (str): Directory with daily files.
+        contracts (list[str]): List of contract codes (e.g. ['MESU24', 'MESZ24']).
 
     Returns:
-        np.ndarray: Daily data with dtype=DAILY_DTYPE
-
-    Raises:
-        FileNotFoundError: If the daily file is missing.
-        ValueError: If file exists but doesn’t cover requested range.
+        dict[str, np.ndarray]: Mapping {contract -> daily data array}
     """
-    path = os.path.join(data_dir, f"{contract}_FUT_CME.daily")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"No daily data found for {contract} at {path}")
+    results = {}
 
-    data = load_daily_file(path, start=start, end=end)
+    for sym in contracts:
+        path = os.path.join(data_dir, f"{sym}_FUT_CME.dly")
 
-    if data.size == 0:
-        raise ValueError(
-            f"Daily data for {contract} does not cover requested range {start} to {end}"
-        )
+        if not os.path.exists(path):
+            print(f"Warning: no daily file for {sym}")
+            continue
 
-    return data
+        data = load_daily_data(path)
+
+        results[sym] = data
+
+        if data.size > 0:
+            print(f"{sym}: {data.size} daily bars")
+            print("  First:", tuple(data[0]))
+            print("  Last :", tuple(data[-1]))
+        else:
+            print(f"Warning: no records loaded for {sym}")
+
+    return results
+
+daily_data = load_daily_contracts(PATH_DIR, contracts)
 
 def detect_rollovers(bars_by_contract: dict) -> list:
     """
