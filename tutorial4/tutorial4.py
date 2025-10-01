@@ -58,6 +58,16 @@ OHLCV_DTYPE = np.dtype(
     ]
 )
 
+DAILY_DTYPE = np.dtype([
+    ("Date", "<i4"),    # YYYYMMDD
+    ("Open", "f8"),
+    ("High", "f8"),
+    ("Low", "f8"),
+    ("Close", "f8"),
+    ("Volume", "f8"),
+    ("OpenInterest", "f8"),
+])
+
 # === Time Constants ===
 
 # Sierra Chart epoch (NOT Unix epoch).
@@ -407,27 +417,66 @@ for sym, ticks in data.items():
         print("  Last :", micros_to_dt64(bars[-1]["TimeStamp"]), bars[-1])
     break  # just test first contract
 
-
-def aggregate_daily_volume(bars: np.ndarray) -> dict:
+def load_daily_file(path: str, start=None, end=None) -> np.ndarray:
     """
-    Compute daily total volume from OHLCV bars.
-    Works for intraday bars (aggregates)
-    and daily bars (just reads volume).
+    Load daily data file (QuantKit or Sierra .dly) into structured array.
 
     Args:
-        bars (np.ndarray): OHLCV bars with TimeStamp + Volume.
+        path (str): Path to daily file.
+        start (str, optional): Start date 'YYYY-MM-DD'.
+        end (str, optional): End date 'YYYY-MM-DD'.
 
     Returns:
-        dict[np.datetime64, float]: Mapping day -> total volume.
+        np.ndarray: Daily records with dtype=DAILY_DTYPE
     """
-    daily_vols = {}
-    for row in bars:
-        day = micros_to_dt64(row["TimeStamp"]).astype("datetime64[D]")
-        if day not in daily_vols:
-            daily_vols[day] = 0.0
-        daily_vols[day] += row["Volume"]
-    return daily_vols
+    filesize = os.path.getsize(path)
+    record_size = DAILY_DTYPE.itemsize
+    n_records = filesize // record_size
 
+    if n_records == 0:
+        return np.empty(0, dtype=DAILY_DTYPE)
+
+    data = np.fromfile(path, dtype=DAILY_DTYPE, count=n_records)
+
+    # Apply optional filters
+    if start is not None:
+        start_int = int(start.replace("-", ""))  # YYYYMMDD
+        data = data[data["Date"] >= start_int]
+    if end is not None:
+        end_int = int(end.replace("-", ""))
+        data = data[data["Date"] <= end_int]
+
+    return data
+
+def get_daily_info(data_dir: str, contract: str, start=None, end=None) -> np.ndarray:
+    """
+    Get daily OHLCV+OI info for a specific contract.
+
+    Args:
+        data_dir (str): Directory containing daily files.
+        contract (str): Contract symbol (e.g. 'MESU24').
+        start (str, optional): Start date 'YYYY-MM-DD'.
+        end (str, optional): End date 'YYYY-MM-DD'.
+
+    Returns:
+        np.ndarray: Daily data with dtype=DAILY_DTYPE
+
+    Raises:
+        FileNotFoundError: If the daily file is missing.
+        ValueError: If file exists but doesn’t cover requested range.
+    """
+    path = os.path.join(data_dir, f"{contract}_FUT_CME.daily")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"No daily data found for {contract} at {path}")
+
+    data = load_daily_file(path, start=start, end=end)
+
+    if data.size == 0:
+        raise ValueError(
+            f"Daily data for {contract} does not cover requested range {start} to {end}"
+        )
+
+    return data
 
 def detect_rollovers(bars_by_contract: dict) -> list:
     """
