@@ -253,14 +253,12 @@ contracts = contracts_in_range(PATH_DIR, "MES", START_DATE, END_DATE)
 print(contracts)
 
 
-def load_scid_ticks(path, start=None, end=None):
+def load_scid_ticks(path):
     """
     Load Sierra Chart .scid file into a normalized tick array.
 
     Args:
         path (str): path to .scid file
-        start (np.datetime64, optional): filter start time (UTC)
-        end (np.datetime64, optional): filter end time (UTC)
 
     Returns:
         np.ndarray with dtype=TICK_DTYPE
@@ -288,60 +286,37 @@ def load_scid_ticks(path, start=None, end=None):
     out["Bid"] = mm["Low"].astype(np.float64)
     out["Ask"] = mm["High"].astype(np.float64)
 
-    # Apply filters if requested
-    if start is not None:
-        start_us = (np.datetime64(start, "us") - SC_EPOCH).astype("<i8")
-        out = out[out["TimeStamp"] >= start_us]
-    if end is not None:
-        end_us = (np.datetime64(end, "us") - SC_EPOCH).astype("<i8")
-        out = out[out["TimeStamp"] < end_us]
-
     return out
 
-
-def load_scid_contracts(data_dir: str, contracts: list[str], start=None, end=None):
+def load_scid_contracts(data_dir: str, contracts: list[str]):
     """
     Load multiple .scid contracts into tick arrays.
 
     Args:
         data_dir (str): Directory containing SCID files.
         contracts (list[str]): Contract symbols (e.g. ['MESM24', 'MESU24']).
-        start (str, optional): Filter start date 'YYYY-MM-DD'.
-        end (str, optional): Filter end date 'YYYY-MM-DD'.
 
     Returns:
         dict[str, np.ndarray]: Mapping contract -> tick array.
     """
     results = {}
 
-    for idx, sym in enumerate(contracts):
+    for sym in contracts:
         # Build file path (Sierra uses suffix like '_FUT_CME.scid')
         path = os.path.join(data_dir, f"{sym}_FUT_CME.scid")
 
         if not os.path.exists(path):
             print(f"Warning: {path} not found, skipping")
             continue
-
-        if idx == 0 and start is not None:
-            ticks = load_scid_ticks(path, start=None, end=end)
-        else:
-            ticks = load_scid_ticks(path, start=start, end=end)
-
-        results[sym] = ticks
-
-        # Simple test output
-        # if ticks.size > 0:
-        # print(f"{sym}: {ticks.size} ticks")
-        # print("  First:", ticks[0])
-        # print("  Last :", ticks[-1])
-        # else:
-        # print(f"{sym}: no ticks loaded")
+        ticks = load_scid_ticks(path)
+        if len(ticks) > 0:
+            results[sym] = ticks
 
     return results
 
 
 contracts = contracts_in_range(PATH_DIR, "MES", "2024-06-01", "2025-09-01")
-data = load_scid_contracts(PATH_DIR, contracts, start="2024-06-01", end="2025-09-01")
+data = load_scid_contracts(PATH_DIR, contracts)
 
 # ----------------------
 # Create continuous contract and "chart"
@@ -354,7 +329,6 @@ them into a continuous back-adjusted 1-minute chart.
 
 def micros_to_dt64(us):
     return SC_EPOCH.astype("datetime64[us]") + (us.astype("<i8") * SC_MICROS)
-
 
 def resample_to_bars(ticks: np.ndarray, minutes: int = 1) -> np.ndarray:
     """
@@ -466,7 +440,6 @@ def load_daily_data(path: str) -> np.ndarray:
 
     return out
 
-
 def load_daily_contracts(data_dir: str, contracts: list[str]) -> dict[str, np.ndarray]:
     """
     Load full daily data for multiple contracts.
@@ -490,13 +463,6 @@ def load_daily_contracts(data_dir: str, contracts: list[str]) -> dict[str, np.nd
         data = load_daily_data(path)
 
         results[sym] = data
-
-        if data.size > 0:
-            print(f"{sym}: {data.size} daily bars")
-            print("  First:", tuple(data[0]))
-            print("  Last :", tuple(data[-1]))
-        else:
-            print(f"Warning: no records loaded for {sym}")
 
     return results
 
