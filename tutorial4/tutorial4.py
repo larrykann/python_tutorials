@@ -1,6 +1,6 @@
 import os
 import numpy as np
-import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import plotly.graph_objects as go
 
@@ -82,7 +82,7 @@ DAILY_DTYPE = np.dtype(
 # representing microseconds since 1899-12-30 00:00:00.
 # This matches legacy Excel/Windows serial-date conventions
 # and allows handling of historical equities that predate 1970.
-SC_EPOCH = np.datetime64("1899-12-30T00:00:00")
+SC_EPOCH = datetime(1899, 12, 30)
 
 # Microsecond unit for consistency in conversions
 SC_MICROS = np.timedelta64(1, "us")
@@ -112,26 +112,46 @@ PATH_DIR = r"C:\SierraChart\Data"
 # Helpers
 # ----------------------
 
+# Time helpers for debugging, plotting, or exporting
+
 
 def micros_to_dt64(us):
     return SC_EPOCH.astype("datetime64[us]") + (us.astype("<i8") * SC_MICROS)
 
 
-def utc_to_local(us: int) -> datetime.datetime:
+def utc_to_local(us: int) -> datetime:
     """
     Convert UTC microseconds since Epoch
     into the local time (system timezone) as Python datetime.
     """
     # UTC base time
-    dt_utc = datetime.datetime(1899, 12, 30, tzinfo=ZoneInfo("UTC")) \
-             + datetime.timedelta(microseconds=int(us))
-    
+    dt_utc = datetime(1899, 12, 30, tzinfo=ZoneInfo("UTC")) \
+             + timedelta(microseconds=int(us))
+
     return dt_utc.astimezone()
 
 
 def yyyymmdd_to_dt64(val: int) -> np.datetime64:
     s = str(val)
     return np.datetime64(f"{s[:4]}-{s[4:6]}-{s[6:]}")
+
+
+def yyyymmdd_to_micros_roll_boundary(date_int: int) -> int:
+    """
+    Convert YYYYMMDD integer to UTC microseconds since Sierra epoch (1899-12-30),
+    adjusted to 17:00 UTC of the *previous* day (CME rollover boundary).
+    """
+    # Parse YYYYMMDD to datetime (UTC midnight of that date)
+    year = date_int // 10000
+    month = (date_int // 100) % 100
+    day = date_int % 100
+    midnight = datetime(year, month, day)
+
+    # Subtract 7 hours → previous day 17:00 UTC
+    roll_time = midnight - timedelta(hours=7)
+
+    # Return microseconds since Sierra epoch
+    return int((roll_time - SC_EPOCH).total_seconds() * 1_000_000)
 
 
 def parse_contract_code(sym: str) -> int:
@@ -157,21 +177,24 @@ def parse_contract_code(sym: str) -> int:
 
     return year * 100 + month
 
-def get_settlement(contract: np.ndarray, roll_date: np.datetime64) -> float:
+
+def get_settlement(contract: np.ndarray, roll_date: int) -> float:
     """Return the settlement (close) on the last bar before roll_date."""
     # Convert entire column of YYYYMMDD ints into datetime64[D]
-    dates = np.array([yyyymmdd_to_dt64(int(d)) for d in contract["Date"]], dtype="datetime64[D]")
-    mask = dates < roll_date
-    if not np.any(mask):
-        raise ValueError("No settlement found before roll date")
-    return contract["Close"][mask][-1]
+    dates = contract["Date"]
+    idx = np.searchsorted(dates, roll_date) - 1
+    if idx < 0:
+        raise ValueError("No settlement found before roll date.")
+    return contract["Close"][idx]
+
 
 def shift_contract(arr: np.ndarray, adj: float):
     """Shift OHLC values of a contract by adj (in-place)."""
-    arr["Open"]  += adj
-    arr["High"]  += adj
-    arr["Low"]   += adj
+    arr["Open"] += adj
+    arr["High"] += adj
+    arr["Low"] += adj
     arr["Close"] += adj
+
 
 # ----------------------
 # Find contracts in data range
@@ -341,13 +364,13 @@ def load_scid_ticks(path):
         path, dtype=RECORD_DTYPE, mode="r", offset=offset, shape=(n_records,)
     )
 
-    price_mult = 100.0  #ES/MES uses 100 multiplier TODO: autodetect this in the future
+    price_mult = 100.0  # ES/MES uses 100 multiplier TODO: autodetect this in the future
 
     # Convert to normalized tick array
     out = np.empty(n_records, dtype=TICK_DTYPE)
     out["TimeStamp"] = mm["DateTime"].astype("<i8")
     out["Price"] = mm["Close"].astype(np.float64) / price_mult
-    out["Volume"] = mm["TotalVolume"].astype(np.int64) / price_mult
+    out["Volume"] = mm["TotalVolume"].astype(np.int64)
     out["Bid"] = mm["Low"].astype(np.float64) / price_mult
     out["Ask"] = mm["High"].astype(np.float64) / price_mult
 
@@ -379,6 +402,7 @@ def load_scid_contracts(data_dir: str, contracts: list[str]):
             results[sym] = ticks
 
     return results
+
 
 # ----------------------
 # Create continuous contract and "chart"
@@ -535,7 +559,7 @@ def volume_based_rollover(
 
     Returns:
         list[dict]: rollover schedule, e.g.
-            [{"date": np.datetime64, "from": "MESH24", "to": "MESM24"}, ...]
+            [{"date": int, "from": "MESH24", "to": "MESM24"}, ...]
     """
     roll = []
 
@@ -574,7 +598,7 @@ def volume_based_rollover(
                 {
                     "from": front,
                     "to": back,
-                    "date": yyyymmdd_to_dt64(rollover_date),
+                    "date": rollover_date,
                 }
             )
 
@@ -630,17 +654,31 @@ def stitch_contracts(
         for j in range(bars.shape[0]):
             if use_date:
                 # daily: already YYYYMMDD int
-                dval = int(bars["Date"][j])
-                dts = yyyymmdd_to_dt64(dval)
+                dts = bars["Date"][j]
+
+                if start_date is not None and dts < start_date:
+                    continue
+                if end_date is not None and dts > end_date:
+                    continue
             else:
                 # intraday: convert TimeStamp micros -> date
                 ts = bars["TimeStamp"][j]
-                dts = micros_to_dt64(ts).astype("datetime64[D]")
 
-            if start_date is not None and dts < start_date:
-                continue
-            if end_date is not None and dts > end_date:
-                continue
+                if start_date is not None:
+                    start_date_ts = yyyymmdd_to_micros_roll_boundary(start_date)
+                else:
+                    start_date_ts = None
+                
+                if end_date is not None:
+                    end_date_ts = yyyymmdd_to_micros_roll_boundary(end_date)
+                else:
+                    end_date_ts = None
+
+                if start_date_ts is not None and ts < start_date_ts:
+                    continue
+                if end_date_ts is not None and ts > end_date_ts:
+                    continue
+
 
             out.append(bars[j])
 
@@ -662,7 +700,7 @@ def back_adjust_contracts(daily_contracts: dict[str, np.ndarray],
     Args:
         daily_contracts (dict): {symbol -> OHLCV array with "Date"}
         intraday_contracts (dict or None): {symbol -> OHLCV array with "TimeStamp"} (optional)
-        rolls (list): [{"from": "H24", "to": "M24", "date": np.datetime64}, ...]
+        rolls (list): [{"from": "H24", "to": "M24", "date": int}, ...]
 
     Returns:
         (dict, dict|None): adjusted daily contracts, adjusted intraday contracts
@@ -687,8 +725,6 @@ def back_adjust_contracts(daily_contracts: dict[str, np.ndarray],
         new_settle = get_settlement(new_contract, roll_date)
 
         diff = new_settle - old_settle
-
-        print(f"Roll {from_sym}->{to_sym} @ {roll_date}: old={old_settle} new={new_settle} diff={diff}")
 
         # All expired contracts get shifted by this new diff
         for sym in expired + [from_sym]:
@@ -737,11 +773,19 @@ def build_continuous_chart(
     final = []
     for i in range(stitched.shape[0]):
         if "Date" in stitched.dtype.names:
-            dts = yyyymmdd_to_dt64(int(stitched["Date"][i]))
+            dts = stitched["Date"][i]
+            start_int = int(start.replace("-", ""))
+            end_int = int(end.replace("-", ""))
+            if dts < start_int or dts > end_int:
+                continue
         else:
-            dts = micros_to_dt64(stitched["TimeStamp"][i]).astype("datetime64[D]")
-        if dts < np.datetime64(start) or dts > np.datetime64(end):
-            continue
+            ts = stitched["TimeStamp"][i]
+            start_micros = yyyymmdd_to_micros_roll_boundary(int(start.replace("-", "")))
+            end_micros = yyyymmdd_to_micros_roll_boundary(int(end.replace("-", "")))
+
+            if ts < start_micros or ts > end_micros:
+                continue
+            
         final.append(stitched[i])
 
 
@@ -749,77 +793,6 @@ def build_continuous_chart(
         return np.empty(0, dtype=stitched.dtype)
 
     return np.array(final, dtype=stitched.dtype)
-
-
-def debug_build_intraday_chart(
-    root: str,
-    data_dir: str,
-    start: str,
-    end: str,
-    interval: int = 1,
-    rollover: str = "volume",
-    back_adjust: bool = True,
-):
-    print("=== DEBUG: build intraday continuous chart ===")
-
-    # 1️⃣ Find contracts
-    contracts = contracts_in_range(data_dir, root, start, end)
-    print(f"Contracts in range: {contracts}\n")
-
-    # 2️⃣ Load daily data for roll calculations
-    daily_data = load_daily_contracts(data_dir, contracts)
-    print(f"Loaded {len(daily_data)} daily files.")
-    for sym, arr in daily_data.items():
-        print(f"  {sym}: daily rows={arr.size}, closes {arr['Close'][:5]} ...")
-
-    # 3️⃣ Volume-based rollovers
-    rolls = volume_based_rollover(contracts, daily_data)
-    print("\nRoll schedule:")
-    for r in rolls:
-        print(f"  {r['from']} -> {r['to']} @ {r['date']}")
-
-    # 4️⃣ Load SCID tick data
-    scid_ticks = load_scid_contracts(data_dir, contracts)
-    for sym, ticks in scid_ticks.items():
-        print(f"\n{sym}: tick records={ticks.size}")
-        print("Sample tick prices:", ticks['Price'][:5])
-
-    # 5️⃣ Resample to bars
-    bars_by_contract = {}
-    for sym, ticks in scid_ticks.items():
-        bars = resample_to_bars(ticks, minutes=interval)
-        bars_by_contract[sym] = bars
-        print(f"\n{sym}: {len(bars)} bars after resampling")
-        print(f"  Bar sample: Open={bars['Open'][0]:.4f}, Close={bars['Close'][0]:.4f}")
-        print(f"  Range pre-adjust: min={bars['Close'].min():.4f}, max={bars['Close'].max():.4f}")
-
-    # 6️⃣ Apply back-adjustments (this is where the mismatch likely occurs)
-    if back_adjust:
-        adjusted_intraday = back_adjust_contracts(daily_data, bars_by_contract, rolls)
-        print("\nApplied back adjustments:")
-        for sym, bars in adjusted_intraday.items():
-            print(f"  {sym}: post-adjust min={bars['Close'].min():.4f}, max={bars['Close'].max():.4f}")
-    else:
-        adjusted_intraday = bars_by_contract
-
-    # 7️⃣ Stitch together
-    stitched = stitch_contracts(contracts, adjusted_intraday, rolls)
-    print(f"\nStitched continuous chart length: {stitched.size}")
-    print(f"  Overall min={stitched['Close'].min():.4f}, max={stitched['Close'].max():.4f}")
-
-    # 8️⃣ Filter to start/end
-    final = []
-    for i in range(stitched.shape[0]):
-        dts = micros_to_dt64(stitched["TimeStamp"][i]).astype("datetime64[D]")
-        if np.datetime64(start) <= dts <= np.datetime64(end):
-            final.append(stitched[i])
-
-    final = np.array(final, dtype=stitched.dtype)
-    print(f"\nFinal chart size: {len(final)} bars")
-    print(f"  Final min={final['Close'].min():.4f}, max={final['Close'].max():.4f}")
-
-    print("=== DEBUG COMPLETE ===")
-    return final
 
 
 def plot_candles(chart: np.ndarray, title: str = "Continuous Contract"):
@@ -856,30 +829,49 @@ def plot_candles(chart: np.ndarray, title: str = "Continuous Contract"):
     fig.show()
 
 # --- Test daily continuous chart ---
-#chart = build_continuous_chart(
-#    root="MES",
-#    data_dir=PATH_DIR,
-#    start="2025-06-01",
-#    end=END_DATE,
-#    chart_type="intraday",
-#    interval=1,
-#    rollover="volume",
-#    back_adjust=True
-#)
-
-
-chart = debug_build_intraday_chart(
+chart = build_continuous_chart(
     root="MES",
     data_dir=PATH_DIR,
     start="2025-06-01",
-    end="2025-07-01",
+    end=END_DATE,
+    chart_type="intraday",
     interval=1,
     rollover="volume",
-    back_adjust=True,
+    back_adjust=True
 )
 
-plot_candles(chart, title="MES Daily Continuous (Back-Adjusted)")
+
+#plot_candles(chart, title="MES Daily Continuous (Back-Adjusted)")
 
 # ----------------------
 # Save to CSV
 # ----------------------
+if chart.size > 0:
+    output_path = os.path.join("data", "SC_MES_Minute.csv")
+
+    # make sure directory exists
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+    if "Date" in chart.dtype.names:
+        x_vals = [yyyymmdd_to_dt64(int(d)).item() for d in chart["Date"]]
+        cols = [name for name in chart.dtype.names if name != "Date"]
+    else:
+        x_vals = [utc_to_local(ts) for ts in chart["TimeStamp"]]
+        cols = [name for name in chart.dtype.names if name != "TimeStamp"]
+
+    export_data = np.column_stack([x_vals] + [chart[name] for name in cols])
+    header = "DateTime," + ",".join(cols)
+    fmt = ["%s"] + ["%.6f"] * (export_data.shape[1] - 1)
+
+    np.savetxt(
+        output_path,
+        export_data,
+        delimiter=",",
+        fmt=fmt,
+        header=header,
+        comments=""
+    )
+
+    print(f"✅ Saved: {output_path} ({chart.size} bars)")
+else:
+    print("⚠️ No data to export.")
