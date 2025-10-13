@@ -829,10 +829,22 @@ def plot_candles(chart: np.ndarray, title: str = "Continuous Contract"):
     fig.show()
 
 # --- Test daily continuous chart ---
-chart = build_continuous_chart(
+is_chart = build_continuous_chart(
     root="MES",
     data_dir=PATH_DIR,
-    start="2025-06-01",
+    start=START_DATE,
+    end="2025-06-01",
+    chart_type="intraday",
+    interval=1,
+    rollover="volume",
+    back_adjust=True
+)
+
+
+oss_chart = build_continuous_chart(
+    root="MES",
+    data_dir=PATH_DIR,
+    start="2025-06-02",
     end=END_DATE,
     chart_type="intraday",
     interval=1,
@@ -846,32 +858,28 @@ chart = build_continuous_chart(
 # ----------------------
 # Save to CSV
 # ----------------------
-if chart.size > 0:
-    output_path = os.path.join("data", "SC_MES_Minute.csv")
-
-    # make sure directory exists
+def save_chart(chart, name):
+    if chart.size == 0:
+        print(f"⚠️ No data for {name}")
+        return
+    output_path = os.path.join("data", name)
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
     if "Date" in chart.dtype.names:
         x_vals = [yyyymmdd_to_dt64(int(d)).item() for d in chart["Date"]]
-        cols = [name for name in chart.dtype.names if name != "Date"]
+        cols = [n for n in chart.dtype.names if n != "Date"]
     else:
         x_vals = [utc_to_local(ts) for ts in chart["TimeStamp"]]
-        cols = [name for name in chart.dtype.names if name != "TimeStamp"]
+        cols = [n for n in chart.dtype.names if n != "TimeStamp"]
 
-    export_data = np.column_stack([x_vals] + [chart[name] for name in cols])
+    export = np.column_stack([x_vals] + [chart[n] for n in cols])
     header = "DateTime," + ",".join(cols)
-    fmt = ["%s"] + ["%.6f"] * (export_data.shape[1] - 1)
+    fmt = ["%s"] + ["%.6f"] * (export.shape[1] - 1)
 
-    np.savetxt(
-        output_path,
-        export_data,
-        delimiter=",",
-        fmt=fmt,
-        header=header,
-        comments=""
-    )
-
+    np.savetxt(output_path, export, delimiter=",", fmt=fmt, header=header, comments="")
     print(f"✅ Saved: {output_path} ({chart.size} bars)")
-else:
-    print("⚠️ No data to export.")
+
+# Save both
+save_chart(is_chart, "SC_MES_Minute_IS.csv")
+save_chart(oss_chart, "SC_MES_Minute_OOS.csv")
+
